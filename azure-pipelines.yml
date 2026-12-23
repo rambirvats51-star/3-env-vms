@@ -1,6 +1,9 @@
 trigger: none
 pr: none
 
+pool:
+  vmImage: ubuntu-latest
+
 parameters:
   - name: environment
     displayName: Environment
@@ -14,60 +17,54 @@ parameters:
   - name: azureServiceConnection
     displayName: Azure service connection
     type: string
-    default: azure-service-connection
+    default: jaimahakalSC
 
   - name: terraformVersion
     displayName: Terraform version
     type: string
-    default: 1.9.0
+    default: latest
 
 variables:
-  terraformDirectory: env/${{ parameters.environment }}
-  initPackageDirectory: $(Pipeline.Workspace)/terraform-init
+  terraformDirectory: $(System.DefaultWorkingDirectory)/env/${{ parameters.environment }}
+  terraformInitPackage: $(Pipeline.Workspace)/terraform-init
 
 stages:
   - stage: Init_${{ parameters.environment }}
     displayName: Terraform init - ${{ parameters.environment }}
     jobs:
       - job: Init
-        pool:
-          vmImage: ubuntu-latest
         steps:
           - checkout: self
 
-          - bash: |
-              set -euo pipefail
-              terraform_version="${{ parameters.terraformVersion }}"
-              mkdir -p "$HOME/bin"
-
-              if ! command -v terraform >/dev/null 2>&1 ||
-                 ! terraform version | grep -q "Terraform v${terraform_version}"; then
-                curl -fsSLo terraform.zip \
-                  "https://releases.hashicorp.com/terraform/${terraform_version}/terraform_${terraform_version}_linux_amd64.zip"
-                unzip -qo terraform.zip -d "$HOME/bin"
-                rm terraform.zip
-              fi
-
-              export PATH="$HOME/bin:$PATH"
-              terraform version
+          - task: TerraformInstaller@1
             displayName: Install Terraform
+            inputs:
+              terraformVersion: ${{ parameters.terraformVersion }}
+
+          - task: TerraformTask@5
+            displayName: Terraform init
+            inputs:
+              provider: azurerm
+              command: init
+              workingDirectory: $(terraformDirectory)
+              backendServiceArm: ${{ parameters.azureServiceConnection }}
+              backendAzureRmOverrideSubscriptionID: 98cb38e7-cd61-4db4-8f03-fb63be8a6c95
+              backendAzureRmResourceGroupName: dev-rg
+              backendAzureRmStorageAccountName: rambirvats51devstg
+              backendAzureRmContainerName: dev-container
+              backendAzureRmKey: ${{ parameters.environment }}.tfstate
 
           - bash: |
               set -euo pipefail
-              export PATH="$HOME/bin:$PATH"
-              terraform -chdir="$(terraformDirectory)" init \
-                -backend=false \
-                -input=false
-
-              mkdir -p "$(initPackageDirectory)"
-              cp -a "$(terraformDirectory)/.terraform" "$(initPackageDirectory)/"
-              cp "$(terraformDirectory)/.terraform.lock.hcl" "$(initPackageDirectory)/"
-            displayName: Terraform init
+              mkdir -p "$(terraformInitPackage)"
+              cp -a "$(terraformDirectory)/.terraform" "$(terraformInitPackage)/"
+              cp "$(terraformDirectory)/.terraform.lock.hcl" "$(terraformInitPackage)/"
+            displayName: Package Terraform init
 
           - task: PublishPipelineArtifact@1
             displayName: Publish Terraform init package
             inputs:
-              targetPath: $(initPackageDirectory)
+              targetPath: $(terraformInitPackage)
               artifact: terraform-init-${{ parameters.environment }}
 
   - stage: Apply_${{ parameters.environment }}
@@ -75,63 +72,33 @@ stages:
     dependsOn: Init_${{ parameters.environment }}
     jobs:
       - job: Apply
-        pool:
-          vmImage: ubuntu-latest
         steps:
           - checkout: self
+
+          - task: TerraformInstaller@1
+            displayName: Install Terraform
+            inputs:
+              terraformVersion: ${{ parameters.terraformVersion }}
 
           - task: DownloadPipelineArtifact@2
             displayName: Download Terraform init package
             inputs:
               artifactName: terraform-init-${{ parameters.environment }}
-              targetPath: $(initPackageDirectory)
+              targetPath: $(terraformInitPackage)
 
           - bash: |
               set -euo pipefail
-              cp -a "$(initPackageDirectory)/.terraform" "$(terraformDirectory)/"
-              cp "$(initPackageDirectory)/.terraform.lock.hcl" "$(terraformDirectory)/"
+              cp -a "$(terraformInitPackage)/.terraform" "$(terraformDirectory)/"
+              cp "$(terraformInitPackage)/.terraform.lock.hcl" "$(terraformDirectory)/"
             displayName: Restore Terraform init package
 
-          - bash: |
-              set -euo pipefail
-              terraform_version="${{ parameters.terraformVersion }}"
-              mkdir -p "$HOME/bin"
-
-              if ! command -v terraform >/dev/null 2>&1 ||
-                 ! terraform version | grep -q "Terraform v${terraform_version}"; then
-                curl -fsSLo terraform.zip \
-                  "https://releases.hashicorp.com/terraform/${terraform_version}/terraform_${terraform_version}_linux_amd64.zip"
-                unzip -qo terraform.zip -d "$HOME/bin"
-                rm terraform.zip
-              fi
-
-              export PATH="$HOME/bin:$PATH"
-              terraform version
-            displayName: Install Terraform
-
-          - task: AzureCLI@2
+          - task: TerraformTask@5
             displayName: Terraform apply
             inputs:
-              azureSubscription: ${{ parameters.azureServiceConnection }}
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                set -euo pipefail
-                export PATH="$HOME/bin:$PATH"
-                export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
-                export ARM_TENANT_ID="$(az account show --query tenantId -o tsv)"
-                export ARM_USE_CLI=true
-                export ARM_USE_AZURECLI=true
-                export TF_IN_AUTOMATION=true
-
-                if [[ -z "${TF_VAR_admin_password:-}" ]]; then
-                  echo "##vso[task.logissue type=error]Set the TF_VAR_admin_password secret pipeline variable."
-                  exit 1
-                fi
-
-                terraform -chdir="$(terraformDirectory)" apply \
-                  -auto-approve \
-                  -input=false \
-                  -no-color
+              provider: azurerm
+              command: apply
+              workingDirectory: $(terraformDirectory)
+              environmentServiceNameAzureRM: ${{ parameters.azureServiceConnection }}
+              commandOptions: -auto-approve -input=false
             env:
               TF_VAR_admin_password: $(TF_VAR_admin_password)
