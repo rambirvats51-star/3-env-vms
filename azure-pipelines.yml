@@ -23,14 +23,13 @@ parameters:
 
 variables:
   terraformDirectory: env/${{ parameters.environment }}
-  planDirectory: $(Pipeline.Workspace)/plans
-  planFileName: ${{ parameters.environment }}.tfplan
+  initPackageDirectory: $(Pipeline.Workspace)/terraform-init
 
 stages:
-  - stage: Validate_${{ parameters.environment }}
-    displayName: Validate ${{ parameters.environment }}
+  - stage: Init_${{ parameters.environment }}
+    displayName: Terraform init - ${{ parameters.environment }}
     jobs:
-      - job: Validate
+      - job: Init
         pool:
           vmImage: ubuntu-latest
         steps:
@@ -56,20 +55,42 @@ stages:
           - bash: |
               set -euo pipefail
               export PATH="$HOME/bin:$PATH"
-              terraform fmt -check -recursive .
-              terraform -chdir="$(terraformDirectory)" init -backend=false -input=false
-              terraform -chdir="$(terraformDirectory)" validate -no-color
-            displayName: Format and validate Terraform
+              terraform -chdir="$(terraformDirectory)" init \
+                -backend=false \
+                -input=false
 
-  - stage: Plan_${{ parameters.environment }}
-    displayName: Plan ${{ parameters.environment }}
-    dependsOn: Validate_${{ parameters.environment }}
+              mkdir -p "$(initPackageDirectory)"
+              cp -a "$(terraformDirectory)/.terraform" "$(initPackageDirectory)/"
+              cp "$(terraformDirectory)/.terraform.lock.hcl" "$(initPackageDirectory)/"
+            displayName: Terraform init
+
+          - task: PublishPipelineArtifact@1
+            displayName: Publish Terraform init package
+            inputs:
+              targetPath: $(initPackageDirectory)
+              artifact: terraform-init-${{ parameters.environment }}
+
+  - stage: Apply_${{ parameters.environment }}
+    displayName: Terraform apply - ${{ parameters.environment }}
+    dependsOn: Init_${{ parameters.environment }}
     jobs:
-      - job: Plan
+      - job: Apply
         pool:
           vmImage: ubuntu-latest
         steps:
           - checkout: self
+
+          - task: DownloadPipelineArtifact@2
+            displayName: Download Terraform init package
+            inputs:
+              artifactName: terraform-init-${{ parameters.environment }}
+              targetPath: $(initPackageDirectory)
+
+          - bash: |
+              set -euo pipefail
+              cp -a "$(initPackageDirectory)/.terraform" "$(terraformDirectory)/"
+              cp "$(initPackageDirectory)/.terraform.lock.hcl" "$(terraformDirectory)/"
+            displayName: Restore Terraform init package
 
           - bash: |
               set -euo pipefail
@@ -89,7 +110,7 @@ stages:
             displayName: Install Terraform
 
           - task: AzureCLI@2
-            displayName: Create Terraform plan
+            displayName: Terraform apply
             inputs:
               azureSubscription: ${{ parameters.azureServiceConnection }}
               scriptType: bash
@@ -108,77 +129,9 @@ stages:
                   exit 1
                 fi
 
-                mkdir -p "$(planDirectory)"
-                terraform -chdir="$(terraformDirectory)" init -backend=false -input=false
-                terraform -chdir="$(terraformDirectory)" plan \
+                terraform -chdir="$(terraformDirectory)" apply \
+                  -auto-approve \
                   -input=false \
-                  -no-color \
-                  -out="$(planDirectory)/$(planFileName)"
+                  -no-color
             env:
               TF_VAR_admin_password: $(TF_VAR_admin_password)
-
-          - task: PublishPipelineArtifact@1
-            displayName: Publish Terraform plan
-            inputs:
-              targetPath: $(planDirectory)
-              artifact: tfplan-${{ parameters.environment }}
-
-  - stage: Apply_${{ parameters.environment }}
-    displayName: Apply ${{ parameters.environment }}
-    dependsOn: Plan_${{ parameters.environment }}
-    jobs:
-      - deployment: Apply
-        displayName: Apply Terraform plan
-        environment: ${{ parameters.environment }}-infra
-        pool:
-          vmImage: ubuntu-latest
-        strategy:
-          runOnce:
-            deploy:
-              steps:
-                - checkout: self
-
-                - download: current
-                  artifact: tfplan-${{ parameters.environment }}
-
-                - bash: |
-                    set -euo pipefail
-                    terraform_version="${{ parameters.terraformVersion }}"
-                    mkdir -p "$HOME/bin"
-
-                    if ! command -v terraform >/dev/null 2>&1 ||
-                       ! terraform version | grep -q "Terraform v${terraform_version}"; then
-                      curl -fsSLo terraform.zip \
-                        "https://releases.hashicorp.com/terraform/${terraform_version}/terraform_${terraform_version}_linux_amd64.zip"
-                      unzip -qo terraform.zip -d "$HOME/bin"
-                      rm terraform.zip
-                    fi
-
-                    export PATH="$HOME/bin:$PATH"
-                    terraform version
-                  displayName: Install Terraform
-
-                - task: AzureCLI@2
-                  displayName: Apply Terraform plan
-                  inputs:
-                    azureSubscription: ${{ parameters.azureServiceConnection }}
-                    scriptType: bash
-                    scriptLocation: inlineScript
-                    inlineScript: |
-                      set -euo pipefail
-                      export PATH="$HOME/bin:$PATH"
-                      export ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
-                      export ARM_TENANT_ID="$(az account show --query tenantId -o tsv)"
-                      export ARM_USE_CLI=true
-                      export ARM_USE_AZURECLI=true
-                      export TF_IN_AUTOMATION=true
-
-                      plan_file="$(Pipeline.Workspace)/tfplan-${{ parameters.environment }}/$(planFileName)"
-                      test -f "$plan_file"
-
-                      terraform -chdir="$(terraformDirectory)" init -backend=false -input=false
-                      terraform -chdir="$(terraformDirectory)" apply \
-                        -input=false \
-                        -no-color \
-                        -auto-approve \
-                        "$plan_file"

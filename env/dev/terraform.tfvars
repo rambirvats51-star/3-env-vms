@@ -32,6 +32,24 @@ pips = {
   }
 }
 
+storage_accounts = {
+  storage1 = {
+    name                     = "rambirvats51devstg"
+    resource_group_name      = "dev-rg"
+    location                 = "East US"
+    account_tier             = "Standard"
+    account_replication_type = "LRS"
+  }
+}
+
+storage_containers = {
+  container1 = {
+    name                  = "dev-container"
+    storage_account_key   = "storage1"
+    container_access_type = "private"
+  }
+}
+
 VMS = {
   vm1 = {
     nic_name             = "dev-vm-nic"

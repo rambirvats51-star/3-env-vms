@@ -21,6 +21,15 @@ module "pip" {
   pip        = var.pips
 
 }
+
+module "storage" {
+  depends_on = [module.rg]
+  source     = "../../resources/StorageAccount"
+
+  storage_accounts = var.storage_accounts
+  containers       = var.storage_containers
+}
+
 module "vm" {
   depends_on = [module.pip, module.SUBNET]
   source     = "../../resources/VirtualMachine"
