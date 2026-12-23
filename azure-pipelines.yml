@@ -90,6 +90,8 @@ stages:
               set -euo pipefail
               cp -a "$(terraformInitPackage)/.terraform" "$(terraformDirectory)/"
               cp "$(terraformInitPackage)/.terraform.lock.hcl" "$(terraformDirectory)/"
+              find "$(terraformDirectory)/.terraform/providers" -type f \
+                -name 'terraform-provider-*' -exec chmod +x {} +
             displayName: Restore Terraform init package
 
           - task: TerraformTask@5
